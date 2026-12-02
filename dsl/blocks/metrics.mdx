@@ -146,7 +146,7 @@ metrics {
 - `source` defaults to the merged `usage_root` when configured; otherwise it defaults to `response`.
 - `source` currently supports `usage`, `response`, `request`, and `derived`.
 - `dimension` is a flat registry key; `.` is part of the name and does not imply nesting.
-- `copy_to_root=true` on `usage_fact` writes the matched fact value into `UsageRoot` (the dict stored in access_log) under the dimension name. This is an observability shortcut for computed facts — such as boolean flags derived from request-body scanning — that would otherwise only appear in `DebugFacts` and not be visible in access_log. Write semantics are last-write-wins per dimension key: for bool dimensions this is harmless (all matching rules produce the same value); for numeric dimensions with multiple simultaneously-firing attr-gated rules, only the last eval's quantity is written, not the sum — use DebugFacts for the authoritative aggregated total. The flag is OR-ed across all rules of the same dimension, so it only needs to be set on one rule per dimension.
+- `copy_to_root=true` on `usage_fact` writes the matched fact value into `UsageRoot` (the dict stored in access_log) under the dimension name. This is an observability shortcut for computed facts — such as boolean flags derived from request-body scanning — that would otherwise only appear in `DebugFacts` and not be visible in access_log. Write semantics are last-write-wins per dimension key: for bool dimensions this is typically harmless when all matching rules produce the same value (the common pattern for `expr="1"` flags where any match means true); if rules produce different values, last-write-wins still applies. For numeric dimensions with multiple simultaneously-firing attr-gated rules, only the last eval's quantity is written, not the sum — use DebugFacts for the authoritative aggregated total. The flag is OR-ed across all rules of the same `dimension+unit`, so it only needs to be set on one rule per `dimension+unit`. Note: the root key is the dimension name only (not unit), so if two units for the same dimension both have `copy_to_root=true`, only the later-written unit's value survives in `UsageRoot`.
 - For filter JSONPath, single-quoted DSL strings avoid escaping inner double quotes, for example:
   - `path='$.usageMetadata.promptTokensDetails[?(@.modality=="AUDIO")].tokenCount'`
 
@@ -193,12 +193,12 @@ metrics {
   # cache_explicit is a boolean derived from request scanning.
   # copy_to_root=true writes the value into access_log so billing issues can be traced.
   usage_fact cache_explicit bool expr="1" source=request when_path="$.cache_control.type" when_eq="ephemeral" copy_to_root=true;
-  # Additional rules for the same dimension do NOT need copy_to_root; the flag is OR-ed.
+  # Additional rules for the same dimension+unit do NOT need copy_to_root; the flag is OR-ed.
   usage_fact cache_explicit bool expr="1" source=request when_path="$.messages[*].cache_control.type" when_eq="ephemeral";
 }
 ```
 
-The flag is OR-ed across all rules of the same `dimension+unit`. Setting it on any one rule is enough to guarantee the value is written to `UsageRoot` whenever any rule fires. Write semantics are last-write-wins: for bool dimensions every matching rule produces the same value so the result is correct; for numeric dimensions with multiple simultaneously-firing attr-gated rules (e.g. two TTL buckets both matching), `UsageRoot` will reflect only the last-written quantity, not the sum — read DebugFacts for the authoritative per-dimension total. Avoid setting `copy_to_root=true` on standard token dimensions (`input token`, `output token`, etc.) — those are already represented in `UsageRoot` through `usage_root` extraction paths.
+The flag is OR-ed across all rules of the same `dimension+unit`. Setting it on any one rule is enough to guarantee the value is written to `UsageRoot` whenever any rule fires. Write semantics are last-write-wins: for bool dimensions every matching rule typically produces the same value (e.g. `expr="1"` flags where any match means true) so the result is correct in the common case; if rules can produce different bool values, last-write-wins still applies. For numeric dimensions with multiple simultaneously-firing attr-gated rules (e.g. two TTL buckets both matching), `UsageRoot` will reflect only the last-written quantity, not the sum — read DebugFacts for the authoritative per-dimension total. Avoid setting `copy_to_root=true` on standard token dimensions (`input token`, `output token`, etc.) — those are already represented in `UsageRoot` through `usage_root` extraction paths.
 
 ### Supported dimensions
 
