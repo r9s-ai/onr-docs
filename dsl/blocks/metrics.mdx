@@ -132,7 +132,7 @@ metrics {
 - Multiple `usage_root` rules merge into one usage object; later non-zero fields can fill or replace earlier zero fields.
 - In stream extraction, ONR merges usage roots from chunks first, then runs default-source / `source=usage` facts once at stream end. Explicit `source=response`, `request`, and `derived` facts still run during chunk processing.
 - `event="a|b"` can restrict `usage_root` or `usage_fact` to specific SSE event names.
-- `exclude="field_a|field_b"` removes top-level fields from the extracted usage object before it is merged. It does not accept JSONPath or nested paths.
+- `exclude="field_a|field_b"` removes top-level fields from the extracted usage object before it is merged. It does not accept JSONPath or nested paths. Scope: applies only when the path resolves to a map object (scalar values are unaffected); other `usage_root` rules may still re-introduce the same key; this is a per-rule filter and cannot serve as a global access-log desensitization guarantee.
 - `key="<name>"` on `usage_root` stores the extracted sub-object under that key in the merged usage dict instead of flattening its fields. Use this when a provider returns multiple distinct sub-objects (e.g. `tool_usage`, `prompt_cache_options`) that must remain nested so that `usage_fact` can read paths like `$.tool_usage.web_search.num_requests`.
 - `source=request` on `usage_root` reads the value from the request body instead of the response body. Use this for caller-supplied parameters (e.g. `$.parameters.durationSeconds`) that are absent from the response.
 - `path`, `count_path`, `sum_path`, and `expr` are supported.
@@ -146,7 +146,7 @@ metrics {
 - `source` defaults to the merged `usage_root` when configured; otherwise it defaults to `response`.
 - `source` currently supports `usage`, `response`, `request`, and `derived`.
 - `dimension` is a flat registry key; `.` is part of the name and does not imply nesting.
-- `copy_to_root=true` on `usage_fact` copies the final merged aggregate for that `dimension+unit` into `UsageRoot` (the dict stored in access_log) under the dimension name. This is an observability shortcut for computed facts — such as boolean flags derived from request-body scanning — that would otherwise only appear in `DebugFacts` and not be visible in access_log. The flag is OR-ed across all rules of the same dimension, so it only needs to be set on one rule per dimension.
+- `copy_to_root=true` on `usage_fact` writes the matched fact value into `UsageRoot` (the dict stored in access_log) under the dimension name. This is an observability shortcut for computed facts — such as boolean flags derived from request-body scanning — that would otherwise only appear in `DebugFacts` and not be visible in access_log. Write semantics are last-write-wins per dimension key: for bool dimensions this is harmless (all matching rules produce the same value); for numeric dimensions with multiple simultaneously-firing attr-gated rules, only the last eval's quantity is written, not the sum — use DebugFacts for the authoritative aggregated total. The flag is OR-ed across all rules of the same dimension, so it only needs to be set on one rule per dimension.
 - For filter JSONPath, single-quoted DSL strings avoid escaping inner double quotes, for example:
   - `path='$.usageMetadata.promptTokensDetails[?(@.modality=="AUDIO")].tokenCount'`
 
@@ -186,7 +186,7 @@ metrics {
 
 #### Copying computed facts into access_log (copy_to_root)
 
-Computed boolean flags and other derived facts extracted from the request body do not appear in access_log by default — they only exist in `DebugFacts`. Add `copy_to_root=true` to any rule for a given dimension to also write its final aggregate value into `UsageRoot` (the access_log dict) under the dimension name:
+Computed boolean flags and other derived facts extracted from the request body do not appear in access_log by default — they only exist in `DebugFacts`. Add `copy_to_root=true` to any rule for a given dimension to also write its value into `UsageRoot` (the access_log dict) under the dimension name:
 
 ```nginx
 metrics {
@@ -198,7 +198,7 @@ metrics {
 }
 ```
 
-The flag is OR-ed across all rules of the same `dimension+unit`. Setting it on any one rule is enough to guarantee that the final merged value is copied to `UsageRoot` whenever any rule fires. Avoid setting `copy_to_root=true` on standard token dimensions (`input token`, `output token`, etc.) — those are already represented in `UsageRoot` through `usage_root` extraction paths.
+The flag is OR-ed across all rules of the same `dimension+unit`. Setting it on any one rule is enough to guarantee the value is written to `UsageRoot` whenever any rule fires. Write semantics are last-write-wins: for bool dimensions every matching rule produces the same value so the result is correct; for numeric dimensions with multiple simultaneously-firing attr-gated rules (e.g. two TTL buckets both matching), `UsageRoot` will reflect only the last-written quantity, not the sum — read DebugFacts for the authoritative per-dimension total. Avoid setting `copy_to_root=true` on standard token dimensions (`input token`, `output token`, etc.) — those are already represented in `UsageRoot` through `usage_root` extraction paths.
 
 ### Supported dimensions
 
