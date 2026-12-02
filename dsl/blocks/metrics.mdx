@@ -192,9 +192,9 @@ Computed boolean flags and other derived facts extracted from the request body d
 metrics {
   # cache_explicit is a boolean derived from request scanning.
   # copy_to_root=true writes the value into access_log so billing issues can be traced.
-  usage_fact cache_explicit bool source=request when_path="$.cache_control.type" when_eq="ephemeral" copy_to_root=true;
+  usage_fact cache_explicit bool expr="1" source=request when_path="$.cache_control.type" when_eq="ephemeral" copy_to_root=true;
   # Additional rules for the same dimension do NOT need copy_to_root; the flag is OR-ed.
-  usage_fact cache_explicit bool source=request when_path="$.messages[*].cache_control.type" when_eq="ephemeral";
+  usage_fact cache_explicit bool expr="1" source=request when_path="$.messages[*].cache_control.type" when_eq="ephemeral";
 }
 ```
 
