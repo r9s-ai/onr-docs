@@ -133,6 +133,8 @@ metrics {
 - In stream extraction, ONR merges usage roots from chunks first, then runs default-source / `source=usage` facts once at stream end. Explicit `source=response`, `request`, and `derived` facts still run during chunk processing.
 - `event="a|b"` can restrict `usage_root` or `usage_fact` to specific SSE event names.
 - `exclude="field_a|field_b"` removes top-level fields from the extracted usage object before it is merged. It does not accept JSONPath or nested paths.
+- `key="<name>"` on `usage_root` stores the extracted sub-object under that key in the merged usage dict instead of flattening its fields. Use this when a provider returns multiple distinct sub-objects (e.g. `tool_usage`, `prompt_cache_options`) that must remain nested so that `usage_fact` can read paths like `$.tool_usage.web_search.num_requests`.
+- `source=request` on `usage_root` reads the value from the request body instead of the response body. Use this for caller-supplied parameters (e.g. `$.parameters.durationSeconds`) that are absent from the response.
 - `path`, `count_path`, `sum_path`, and `expr` are supported.
 - String values may use either double quotes or single quotes.
 - `count_path` can be combined with `type` and `status` filters.
@@ -144,8 +146,59 @@ metrics {
 - `source` defaults to the merged `usage_root` when configured; otherwise it defaults to `response`.
 - `source` currently supports `usage`, `response`, `request`, and `derived`.
 - `dimension` is a flat registry key; `.` is part of the name and does not imply nesting.
+- `copy_to_root=true` on `usage_fact` copies the final merged aggregate for that `dimension+unit` into `UsageRoot` (the dict stored in access_log) under the dimension name. This is an observability shortcut for computed facts — such as boolean flags derived from request-body scanning — that would otherwise only appear in `DebugFacts` and not be visible in access_log. The flag is OR-ed across all rules of the same dimension, so it only needs to be set on one rule per dimension.
 - For filter JSONPath, single-quoted DSL strings avoid escaping inner double quotes, for example:
   - `path='$.usageMetadata.promptTokensDetails[?(@.modality=="AUDIO")].tokenCount'`
+
+#### Keyed sub-objects in usage_root
+
+When a provider places multiple independent usage sub-objects at the response root, use `key="<name>"` to preserve each one as a named nested map instead of flattening into the shared usage dict:
+
+```nginx
+metrics {
+  # Flatten $.usage fields (input_tokens, output_tokens, …) directly into UsageRoot.
+  usage_root path="$.usage";
+  # Preserve $.tool_usage under key "tool_usage" so nested paths remain accessible.
+  usage_root path="$.tool_usage" key="tool_usage";
+  # Preserve $.prompt_cache_options under its own key.
+  usage_root path="$.prompt_cache_options" key="prompt_cache_options";
+
+  usage_fact input token path="$.input_tokens";
+  usage_fact output token path="$.output_tokens";
+  # Read a nested path within the keyed sub-object.
+  usage_fact server_tool.web_search call path="$.tool_usage.web_search.num_requests";
+}
+```
+
+#### Request-side scalars in usage_root
+
+When usage parameters are caller-supplied and absent from the response, use `source=request` to read them from the request body:
+
+```nginx
+metrics {
+  usage_root path="$.parameters.durationSeconds" source=request;
+  usage_root path="$.parameters.numberOfVideos" source=request;
+
+  usage_fact video.generate second path="$.durationSeconds";
+  usage_fact video.generate image path="$.numberOfVideos";
+}
+```
+
+#### Copying computed facts into access_log (copy_to_root)
+
+Computed boolean flags and other derived facts extracted from the request body do not appear in access_log by default — they only exist in `DebugFacts`. Add `copy_to_root=true` to any rule for a given dimension to also write its final aggregate value into `UsageRoot` (the access_log dict) under the dimension name:
+
+```nginx
+metrics {
+  # cache_explicit is a boolean derived from request scanning.
+  # copy_to_root=true writes the value into access_log so billing issues can be traced.
+  usage_fact cache_explicit bool source=request when_path="$.cache_control.type" when_eq="ephemeral" copy_to_root=true;
+  # Additional rules for the same dimension do NOT need copy_to_root; the flag is OR-ed.
+  usage_fact cache_explicit bool source=request when_path="$.messages[*].cache_control.type" when_eq="ephemeral";
+}
+```
+
+The flag is OR-ed across all rules of the same `dimension+unit`. Setting it on any one rule is enough to guarantee that the final merged value is copied to `UsageRoot` whenever any rule fires. Avoid setting `copy_to_root=true` on standard token dimensions (`input token`, `output token`, etc.) — those are already represented in `UsageRoot` through `usage_root` extraction paths.
 
 ### Supported dimensions
 
